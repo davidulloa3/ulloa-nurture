@@ -1,0 +1,16 @@
+# Estimate delivery, isolated development
+
+Run `npm ci --ignore-scripts` and `npm test` with Node 20 or newer. The tests use disposable PGlite, simulated sends, random local auth and loopback HTTP. They never read .env or call Supabase. Never point a test server at a shared database.
+
+## Before any release
+
+1. Review the actual schema, grants, RLS policies, webhooks and triggers against supabase/schema.sql. Check for other clients before revoking table access. Confirm backups can be restored. Inspect existing consent records and active follow-ups with the owner. The migration does not enqueue historical leads or infer consent. The old scheduler must not run alongside the new worker.
+2. With separate approval, rehearse supabase/migrations/001_delivery.sql on isolated storage without production credentials. Verify the PostgREST schema cache, service_role RPCs, and denied anonymous access. Repeat the tests through a private origin. Keep production CORS unchanged.
+3. Configure CRM_USER and a unique random CRM_PASSWORD (at least 24 characters) for one trusted owner. Basic authentication is for HTTPS only. Use a private browser session and close it to sign out. Do not share access. PUBLIC_BASE_URL must be the exact HTTPS origin without trailing slash. Set TRUST_PROXY_HOPS=1 only if the ingress is the sole trusted proxy and normalizes forwarding headers. Verify client IPs, 401 for unsigned CRM access and same-origin writes. Without a trusted TLS path the dashboard fails closed. Verify Twilio signature handling against the exact inbound URL, account and receiving number.
+4. Confirm OWNER_EMAIL and OWNER_PHONE_NUMBER and existing sender credentials, verified Resend identity, SMS registration, opt-out handling and approved consent language. Review the estimate-v1 form disclosure for both channels. Only new, explicitly opted-in leads enter automation. Manual and legacy inquiries need human follow-up. START never silently clears suppression. Email replies still require manual takeover. Test addresses must not be real customers.
+5. Obtain separate approvals for migrations, deployment, changing environment settings and live tests. DELIVERY_ENABLED defaults off. Never enable it on a shared test database. Check queued work before enabling it. Use one controlled approved test with verified owner recipients and confirm inbox delivery. Verify the legacy contract before the redesigned frontend goes live.
+6. Monitor estimate_failed and delivery_worker_failed events. Review counts by state, kind and channel in notification_outbox. Provider acceptance is not delivery. For review rows reconcile provider history before any manual retry. Never resubmit an inquiry to retry delivery. No automatic historical backfill. Stage offsets are 0, 72, 168 and 336 hours. Jobs older than 48 hours are skipped for customers. The in-memory throttle is per process. Check proxy configuration and expected traffic before scaling.
+
+## Rollback
+
+Stop delivery first. Keep the CRM protected. Revert the website independently to the previous approved build. Preserve suppression, lead and queue records. Never start the legacy scheduler against queued leads or restore an unprotected dashboard. If necessary hold web intake in maintenance with a phone fallback pending an approved forward fix. Reconcile in-flight sends before resuming.

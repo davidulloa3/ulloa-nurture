@@ -1,108 +1,132 @@
-const express = require('express');
-const router  = express.Router();
-const supabase = require('../db/supabase');
-const { notifyOwner } = require('../services/sms');
+const express = require("express");
+const { createHash } = require("node:crypto");
+const { validateRequest } = require("twilio");
+const { limit, phone } = require("../security");
+const uuid =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
-// ── Formspree webhook ────────────────────────────────────────
-// Configure in Formspree dashboard: Settings > Integrations > Webhooks
-// Point it to: https://your-server.com/webhook/formspree
-router.post('/formspree', async (req, res) => {
-  try {
-    const payload = req.body;
-
-    // Formspree sends data under field names matching your form inputs
-    const name         = payload.name        || payload.Name        || '';
-    const email        = payload.email       || payload.Email       || '';
-    const phone        = payload.phone       || payload.Phone       || '';
-    const service_type = payload.service     || payload.Service     || payload['service-type'] || '';
-    const message      = payload.message     || payload.Message     || '';
-
-    if (!name || (!email && !phone)) {
-      console.warn('[Webhook] Formspree: missing name or contact info', payload);
-      return res.status(400).json({ error: 'Missing required fields' });
-    }
-
-    const { data, error } = await supabase
-      .from('leads')
-      .insert({
-        name:         name.trim(),
-        email:        email.trim()   || null,
-        phone:        phone          ? normalizePhone(phone) : null,
-        service_type: service_type.trim() || null,
-        message:      message.trim() || null,
-        source:       'website'
-      })
-      .select()
-      .single();
-
-    if (error) throw error;
-
-    console.log(`[Lead] New website lead: ${name} | ${email || phone}`);
-    res.status(200).json({ success: true, lead_id: data.id });
-  } catch (err) {
-    console.error('[Webhook] Formspree error:', err.message);
-    res.status(500).json({ error: 'Failed to process lead' });
+function estimate(b) {
+  function field(v, max) {
+    if (v == null) return null;
+    if (typeof v !== "string" || v.length > max || v.includes("\0"))
+      throw new Error("Invalid field");
+    return v.trim() || null;
   }
-});
-
-// ── Twilio inbound SMS webhook ───────────────────────────────
-// Configure in Twilio console: Phone Numbers > Manage > Active Numbers
-// Under "A message comes in", set webhook to: https://your-server.com/webhook/twilio/inbound
-router.post('/twilio/inbound', async (req, res) => {
-  try {
-    const from = req.body.From || '';
-    const body = req.body.Body || '';
-
-    if (!from) {
-      return res.set('Content-Type', 'text/xml').send('<Response></Response>');
-    }
-
-    const normalizedFrom = normalizePhone(from);
-
-    // Look up the lead by phone number
-    const { data: lead } = await supabase
-      .from('leads')
-      .select('*')
-      .eq('phone', normalizedFrom)
-      .maybeSingle();
-
-    if (lead) {
-      // Log the inbound message
-      await supabase.from('inbound_messages').insert({
-        lead_id:     lead.id,
-        from_number: normalizedFrom,
-        body:        body
-      });
-
-      // Pause automation for this lead
-      await supabase
-        .from('leads')
-        .update({ owner_takeover: true })
-        .eq('id', lead.id);
-
-      // Alert David
-      await notifyOwner({ lead, inboundMessage: body });
-
-      console.log(`[Inbound] SMS from ${lead.name}: "${body}" — automation paused`);
-    } else {
-      console.log(`[Inbound] SMS from unknown number ${normalizedFrom}: "${body}"`);
-    }
-
-    // Twilio requires a TwiML response (even if empty)
-    res.set('Content-Type', 'text/xml').send('<Response></Response>');
-  } catch (err) {
-    console.error('[Webhook] Twilio inbound error:', err.message);
-    res.set('Content-Type', 'text/xml').send('<Response></Response>');
-  }
-});
-
-// ── Helpers ──────────────────────────────────────────────────
-
-function normalizePhone(phone) {
-  const digits = String(phone).replace(/\D/g, '');
-  if (digits.startsWith('1') && digits.length === 11) return `+${digits}`;
-  if (digits.length === 10) return `+1${digits}`;
-  return `+${digits}`;
+  const raw = field(b.phone || b.Phone, 24);
+  const p = {
+    name: field(b.name || b.Name, 120),
+    phone: raw && phone(raw),
+    email: field(b.email || b.Email, 254)?.toLowerCase() || null,
+    service: field(b.service || b.Service || b["service-type"], 120),
+    message: field(b.message || b.Message, 4000),
+    city: field(b.city, 100),
+    submission_id: field(b.submission_id, 36),
+  };
+  if (
+    !p.name ||
+    (!p.email && !p.phone) ||
+    (raw && !p.phone) ||
+    (p.email && !/^[^\s@,;<>]+@[^\s@,;<>]+\.[^\s@,;<>]+$/.test(p.email)) ||
+    (p.submission_id && !uuid.test(p.submission_id)) ||
+    b.website
+  )
+    return null;
+  p.version = b.consent_version === "estimate-v1" ? "estimate-v1" : null;
+  p.sms = !!(p.version && p.phone && b.sms_consent === true);
+  p.email_opt = !!(p.version && p.email && b.email_consent === true);
+  p.submission_hash = createHash("sha256")
+    .update(JSON.stringify(p))
+    .digest("hex");
+  return p;
 }
+module.exports = (db, wake) => {
+  const router = express.Router();
+  router.post("/formspree", limit(12), async (req, res) => {
+    let p;
+    try {
+      p = estimate(req.body);
+    } catch {
+      p = null;
+    }
+    if (!p) return res.status(400).json({ error: "Check contact details" });
+    try {
+      const { data, error } = await db.rpc("store_estimate", { p });
+      if (error?.code === "PT409") return res.sendStatus(409);
+      if (error || !uuid.test(data)) throw new Error();
+      res.json({ success: true, lead_id: data });
+      setImmediate(wake);
+    } catch {
+      res.status(503).json({ error: "Unable to confirm submission" });
+    }
+  });
 
-module.exports = router;
+  router.post("/twilio/inbound", async (req, res) => {
+    const {
+      TWILIO_AUTH_TOKEN,
+      TWILIO_ACCOUNT_SID,
+      TWILIO_PHONE_NUMBER,
+      PUBLIC_BASE_URL,
+    } = process.env;
+    const b = req.body;
+    if (
+      !TWILIO_AUTH_TOKEN ||
+      !TWILIO_ACCOUNT_SID ||
+      !TWILIO_PHONE_NUMBER ||
+      !PUBLIC_BASE_URL ||
+      !req.is("application/x-www-form-urlencoded") ||
+      !validateRequest(
+        TWILIO_AUTH_TOKEN,
+        req.get("X-Twilio-Signature") || "",
+        PUBLIC_BASE_URL + req.originalUrl,
+        b,
+      ) ||
+      b.AccountSid !== TWILIO_ACCOUNT_SID ||
+      b.To !== TWILIO_PHONE_NUMBER
+    )
+      return res.sendStatus(403);
+    const sender = phone(b.From || "");
+    if (!sender || !b.MessageSid) return res.sendStatus(400);
+    const body_text = String(b.Body || "");
+    const stopped =
+      b.OptOutType === "STOP" ||
+      /^(stop|stopall|cancel|end|quit|unsubscribe|revoke|optout|opt out)[.!]?$/i.test(
+        body_text.trim(),
+      );
+    try {
+      const { error } = await db.rpc("record_reply", {
+        sender,
+        body_text,
+        sid: b.MessageSid,
+        stopped,
+      });
+      if (error) throw new Error();
+      res.type("text/xml").send("<Response/>");
+      setImmediate(wake);
+    } catch {
+      res.sendStatus(503);
+    }
+  });
+  // Random email job UUID is a single-purpose bearer capability. GET never changes preferences.
+  router.get("/unsubscribe/:id", (_, res) =>
+    res
+      .set({
+        "Referrer-Policy": "no-referrer",
+        "Cache-Control": "no-store",
+        "X-Frame-Options": "DENY",
+      })
+      .send(
+        '<html lang="en"><title>Ulloa Construction</title><form method="post"><button>Unsubscribe from Ulloa Construction estimate emails</button></form></html>',
+      ),
+  );
+  router.post("/unsubscribe/:id", limit(30), async (req, res) => {
+    if (!uuid.test(req.params.id)) return res.sendStatus(400);
+    try {
+      const { error } = await db.rpc("stop_email", { job: req.params.id });
+      if (error) throw new Error();
+      res.type("text").send("Unsubscribe request processed.");
+    } catch {
+      res.sendStatus(503);
+    }
+  });
+  return router;
+};

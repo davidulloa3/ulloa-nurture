@@ -1,7 +1,7 @@
 const Anthropic = require('@anthropic-ai/sdk');
 const supabase  = require('../db/supabase');
 
-const client = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
+const client = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY, timeout: 15000, maxRetries: 0 });
 
 const DEFAULT_CONTEXT = `You are an AI sales assistant for Ulloa Construction, a licensed general contracting business (CSLB #1144906) based in Anaheim, CA. The company specializes in kitchen remodeling, bathroom renovations, room additions, and ADUs across all 34 Orange County cities. The owner's name is David Ulloa.
 
@@ -17,7 +17,7 @@ const DEFAULT_SIGNATURE = 'David @ Ulloa Construction';
 const DAY_GOALS = {
   1:  'Warmly confirm you received their inquiry. Let them know you will reach out shortly and offer to schedule a free estimate. Keep it brief and welcoming.',
   3:  'Check in and add brief value related to their project type. Share a quick insight about what to expect with their remodel or ADU project in Orange County. Ask if they have any questions.',
-  7:  'Create gentle urgency. Your schedule is filling up for the season and you want to make sure you can fit them in. Ask if they are still looking to move forward.',
+  7:  'Offer to answer scheduling questions without suggesting limited availability. Ask if they are still looking to move forward.',
   14: 'Final soft touch. No pressure at all. Let them know you are still available whenever they are ready and that you would love to help when the time is right.'
 };
 
@@ -53,8 +53,6 @@ Generate a follow-up SMS for day ${dayNumber} of a lead nurture sequence.
 Lead info:
 - Name: ${lead.name}
 - Service they are interested in: ${lead.service_type || 'home remodeling'}
-- Their original message: ${lead.message || '(none provided)'}
-- Internal notes: ${lead.notes || '(none)'}
 
 Goal for day ${dayNumber}: ${DAY_GOALS[dayNumber]}
 
@@ -96,8 +94,6 @@ Generate a follow-up email for day ${dayNumber} of a lead nurture sequence.
 Lead info:
 - Name: ${lead.name}
 - Service they are interested in: ${lead.service_type || 'home remodeling'}
-- Their original message: ${lead.message || '(none provided)'}
-- Internal notes: ${lead.notes || '(none)'}
 
 Goal for day ${dayNumber}: ${DAY_GOALS[dayNumber]}
 
