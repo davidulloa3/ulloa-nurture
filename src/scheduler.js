@@ -10,12 +10,8 @@ async function wake() {
 	running = true;
 	try {
 		const providers = {
-			// A missing AI or SMS configuration must never block the owner email.
-			generateSMSMessage: (args) =>
-				require("./services/ai").generateSMSMessage(args),
 			generateEmailMessage: (args) =>
 				require("./services/ai").generateEmailMessage(args),
-			sendSMS: (args) => require("./services/sms").sendSMS(args),
 			sendEmail: (args) => require("./services/email").sendEmail(args),
 		};
 		do {

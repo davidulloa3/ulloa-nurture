@@ -36,6 +36,15 @@ async function test() {
   );
   for (const f of ["schema.sql", "migrations/001_delivery.sql"])
     await sql.exec(fs.readFileSync("supabase/" + f, "utf8"));
+  await sql.exec(`
+    insert into leads(name,sms_consent_at) values ('Existing',now());
+    insert into notification_outbox(lead_id,kind,channel,step,attempts)
+      select id,'owner','sms','new',1 from leads;
+  `);
+  await sql.exec(fs.readFileSync("supabase/migrations/002_email_delivery.sql", "utf8"));
+  assert.equal((await rows("select * from leads where sms_consent_at is not null")).length, 1);
+  assert.deepEqual(await rows("select state,attempts from notification_outbox"), [{state:'skipped',attempts:1}]);
+  await sql.exec("delete from leads where name='Existing'");
   assert.equal(
     (
       await rows(
@@ -132,10 +141,12 @@ async function test() {
         .city,
       "Anaheim",
     );
-    assert.equal((await rows("select * from notification_outbox")).length, 12);
+    assert.equal((await rows("select * from notification_outbox")).length, 8);
     console.log(
       "PASS transaction rollback, idempotency, conflict, legacy, consent, city and phone",
     );
+    assert.equal((await rows("select * from notification_outbox where channel='sms'")).length,0);
+    assert.equal((await rows("select * from notification_outbox where kind='customer' and due_at>now()")).length,4);
     const sent = [];
     const provider = {
       generateSMSMessage: async () => "Sample",
@@ -151,15 +162,19 @@ async function test() {
     };
     const run = () => drain(db, provider);
     await Promise.all([run(), run()]);
-    assert.equal(sent.length, 6);
+    assert.equal(sent.length, 4);
     assert.equal(
       sent.filter((x) => x.to === process.env.OWNER_EMAIL).length,
       2,
     );
     assert.equal(
-      sent.filter((x) => x.to === process.env.OWNER_PHONE_NUMBER).length,
+      sent.filter((x) => x.to === lead.email && x.subject.includes("received")).length,
       2,
     );
+    assert.ok(sent.some(x => x.to === process.env.OWNER_EMAIL && x.body.includes("Anaheim") && x.body.includes("Sample")));
+    await sql.exec("update notification_outbox set due_at=now() where kind='customer' and step='1'");
+    await run();
+    assert.equal(sent.filter(x => x.subject === "Sample").length, 1);
     const link = sent.find((x) => x.to === lead.email).body.split(base)[1];
     assert.equal((await post(link, {})).status, 200);
     const sms = "/webhook/twilio/inbound",
@@ -200,21 +215,32 @@ async function test() {
       200,
     );
     await run();
-    assert.equal(sent.length, 9);
+    await sql.exec("update notification_outbox set due_at=now() where kind='customer' and state='pending'");
+    await run();
+    assert.equal(sent.length, 7);
+    assert.ok(sent.slice(5).every(x => x.to === process.env.OWNER_EMAIL));
     assert.equal((await rows("select * from leads")).length, 3);
     console.log(
-      "PASS duplicate workers, owner channels, signed reply replay, persistent opt-outs across repeat inquiries",
+      "PASS duplicate workers, email-only receipts, consent, owner alerts, signed reply replay, persistent opt-outs across repeat inquiries",
     );
+    delete process.env.TWILIO_ACCOUNT_SID;
+    delete process.env.TWILIO_AUTH_TOKEN;
+    delete process.env.TWILIO_PHONE_NUMBER;
+    delete process.env.OWNER_PHONE_NUMBER;
+    assert.equal((await submit({...legacy,email:"",phone:"7145550199"})).status,200);
+    await run();
+    assert.equal(sent.length,8);
+    assert.equal(sent[7].to, process.env.OWNER_EMAIL);
+    assert.match(sent[7].body,/Local QA[\s\S]*7145550199[\s\S]*Kitchen[\s\S]*Sample/);
+    console.log("PASS phone-only owner email without SMS configuration");
     const failing = {
       ...provider,
-      sendSMS: async () => {
-        throw Object.assign(Error(), { status: 429 });
-      },
-      sendEmail: async () => {
+      sendEmail: async ({to}) => {
+        if (to === process.env.OWNER_EMAIL) throw Object.assign(Error(), { status: 429 });
         throw Error();
       },
     };
-    await submit({ ...legacy, submission_id: randomUUID() });
+    await submit({ ...legacy, email:"other@example.invalid", submission_id: randomUUID() });
     for (let i = 0; i < 4; i++) {
       await sql.exec(
         "update notification_outbox set due_at=now() where kind='owner' and state='pending'",

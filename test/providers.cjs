@@ -5,6 +5,7 @@ const sms = [],
 	email = [];
 process.env.TWILIO_PHONE_NUMBER = "+17145550100";
 process.env.OWNER_EMAIL = "owner@example.invalid";
+process.env.FROM_EMAIL = "Ulloa <sender@example.invalid>";
 process.env.RESEND_API_KEY = "fake";
 function stub(name, exports) {
 	const filename = require.resolve(name);
@@ -52,6 +53,7 @@ stub("resend", {
 			body: "sample",
 		},
 	]);
+	assert.equal(email[0].args.from, process.env.FROM_EMAIL);
 	assert.equal(email[0].args.replyTo, process.env.OWNER_EMAIL);
 	assert.equal(email[0].args.to, "qa@example.invalid");
 	assert.equal(email[0].options.idempotencyKey, key);

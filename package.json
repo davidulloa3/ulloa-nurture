@@ -17,13 +17,13 @@
     "cors": "^2.8.6",
     "dotenv": "^16.4.7",
     "express": "^4.21.2",
-    "node-cron": "^3.0.3",
-    "resend": "^4.0.1",
+    "node-cron": "4.7.0",
+    "resend": "6.51.2",
     "twilio": "^5.4.5",
     "ws": "^8.18.0"
   },
   "devDependencies": {
-    "nodemon": "^3.1.9",
-    "@electric-sql/pglite": "0.6.4"
+    "@electric-sql/pglite": "0.6.4",
+    "nodemon": "^3.1.9"
   }
 }

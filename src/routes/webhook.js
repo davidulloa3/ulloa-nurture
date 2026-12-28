@@ -1,6 +1,5 @@
 const express = require("express");
 const { createHash } = require("node:crypto");
-const { validateRequest } = require("twilio");
 const { limit, phone } = require("../security");
 const uuid =
   /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -74,7 +73,7 @@ module.exports = (db, wake) => {
       !TWILIO_PHONE_NUMBER ||
       !PUBLIC_BASE_URL ||
       !req.is("application/x-www-form-urlencoded") ||
-      !validateRequest(
+      !require("twilio").validateRequest(
         TWILIO_AUTH_TOKEN,
         req.get("X-Twilio-Signature") || "",
         PUBLIC_BASE_URL + req.originalUrl,
