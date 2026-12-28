@@ -1,12 +1,13 @@
 const express = require("express");
-module.exports = (supabase) => {
+module.exports = (supabase, wake = () => {}) => {
   const router = express.Router();
   const { phone: normalize } = require("../security");
 
   // GET /api/leads — list all leads with nurture progress
   router.get("/", async (req, res) => {
     try {
-      const { status, page = 1, limit = 50 } = req.query;
+      const { status, review, page = 1, limit = 50 } = req.query;
+      if (review && !["held", "rejected", "approved", "legacy"].includes(review)) return res.sendStatus(400);
       if (
         !Number.isSafeInteger(+page) ||
         +page < 1 ||
@@ -24,6 +25,7 @@ module.exports = (supabase) => {
         .range(offset, offset + Number(limit) - 1);
 
       if (status) query = query.eq("status", status);
+      if (review) query = query.eq("review_state", review);
 
       const { data, error, count } = await query;
       if (error) throw error;
@@ -85,6 +87,23 @@ module.exports = (supabase) => {
       res.status(201).json(data);
     } catch (err) {
       res.status(500).json({ error: "Request failed" });
+    }
+  });
+
+  // Authenticated, same-origin lead review. The RPC decides whether email can be queued.
+  router.patch("/:id/review", async (req, res) => {
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(req.params.id)
+      || !["approve", "reject"].includes(req.body.decision)) return res.sendStatus(400);
+    try {
+      const { data, error } = await supabase.rpc("review_estimate", {
+        target: req.params.id, decision: req.body.decision,
+      });
+      if (error) throw error;
+      if (data !== true) return res.sendStatus(409);
+      res.json({ success: true });
+      setImmediate(wake);
+    } catch {
+      res.status(503).json({error: "Review could not be confirmed"});
     }
   });
 

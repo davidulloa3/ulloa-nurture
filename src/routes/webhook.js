@@ -1,6 +1,7 @@
 const express = require("express");
 const { createHash } = require("node:crypto");
 const { limit, phone } = require("../security");
+const { reviewReason, verifyTurnstile } = require("../intake");
 const uuid =
   /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
@@ -38,7 +39,7 @@ function estimate(b) {
     .digest("hex");
   return p;
 }
-module.exports = (db, wake) => {
+module.exports = (db, wake, verify = verifyTurnstile) => {
   const router = express.Router();
   router.post("/formspree", limit(12), async (req, res) => {
     let p;
@@ -49,6 +50,11 @@ module.exports = (db, wake) => {
     }
     if (!p) return res.status(400).json({ error: "Check contact details" });
     try {
+      const reason = reviewReason(p);
+      const verification = await verify(req.body.turnstile_token);
+      if (verification === "invalid") return res.status(400).json({ error: "Please complete verification again" });
+      p.review_reason = reason || (verification === "verified" ? null : "unverified_challenge");
+      p.review_state = p.review_reason ? "held" : "approved";
       const { data, error } = await db.rpc("store_estimate", { p });
       if (error?.code === "PT409") return res.sendStatus(409);
       if (error || !uuid.test(data)) throw new Error();

@@ -59,7 +59,7 @@ async function drain(db, providers) {
           body += "\n\nUnsubscribe: " + base + "/webhook/unsubscribe/" + job;
         }
         // Recheck suppression and follow-up eligibility after generation.
-        if (owner || (await target())) {
+        if (await target()) {
           sending = true;
           receipt = await providers.sendEmail({ to, subject, body, key: job });
           outcome = receipt ? "sent" : "review";

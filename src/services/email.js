@@ -1,36 +1,33 @@
-const { Resend } = require("resend");
-
-// Lazy init so the module can load without env vars set yet
-let _resend;
-function getResend() {
-  if (!_resend) _resend = new Resend(process.env.RESEND_API_KEY);
-  return _resend;
-}
-
-/**
- * Send a plain-text email via Resend.
- */
+// Plain-text delivery uses the documented Resend HTTPS endpoint directly.
+// This avoids an unused React/HTML rendering dependency and preserves idempotency.
 async function sendEmail({ to, subject, body, key }) {
-  const { data, error } = await getResend().emails.send(
-    {
-      from:
-        process.env.FROM_EMAIL || "David Ulloa <david@ulloa-construction.com>",
-      replyTo: process.env.OWNER_EMAIL,
-      to,
+  const apiKey = process.env.RESEND_API_KEY;
+  const replyTo = process.env.OWNER_EMAIL;
+  if (!apiKey || !replyTo || typeof key !== "string" || !key || key.length > 256)
+    throw Object.assign(new Error("Email configuration incomplete"), { status: 400 });
+  const response = await fetch("https://api.resend.com/emails", {
+    method: "POST",
+    headers: {
+      Authorization: "Bearer " + apiKey,
+      "Content-Type": "application/json",
+      "Idempotency-Key": key,
+    },
+    body: JSON.stringify({
+      from: process.env.FROM_EMAIL || "David Ulloa <david@ulloa-construction.com>",
+      reply_to: replyTo,
+      to: [to],
       subject,
       text: body,
-    },
-    { idempotencyKey: key },
-  );
-
-  if (error) {
-    const failure = new Error("Provider rejected email");
-    failure.status =
-      error.name === "rate_limit_exceeded" ? 429 : error.statusCode;
-    throw failure;
+    }),
+    signal: AbortSignal.timeout(15000),
+    redirect: "error",
+  });
+  if (!response.ok) {
+    // Concurrent/conflicting request must be reconciled with provider history.
+    throw Object.assign(new Error("Provider rejected email"), { status: response.status === 409 ? undefined : response.status });
   }
-
-  return data.id;
+  const result = await response.json();
+  if (typeof result.id !== "string" || !result.id) throw new Error("Ambiguous provider response");
+  return result.id;
 }
-
 module.exports = { sendEmail };

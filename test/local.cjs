@@ -45,6 +45,7 @@ async function test() {
   assert.equal((await rows("select * from leads where sms_consent_at is not null")).length, 1);
   assert.deepEqual(await rows("select state,attempts from notification_outbox"), [{state:'skipped',attempts:1}]);
   await sql.exec("delete from leads where name='Existing'");
+  await sql.exec(fs.readFileSync("supabase/migrations/003_intake_review.sql", "utf8"));
   assert.equal(
     (
       await rows(
@@ -72,7 +73,7 @@ async function test() {
     OWNER_PHONE_NUMBER: "+17145550102",
     DELIVERY_ENABLED: "false",
   });
-  const server = createApp(db, () => {}).listen(0, "127.0.0.1");
+  const server = createApp(db, () => {}, async token => token === "mock-verified" ? "verified" : "missing").listen(0, "127.0.0.1");
   await new Promise((r) => server.once("listening", r));
   try {
     const base = (process.env.PUBLIC_BASE_URL =
@@ -83,7 +84,7 @@ async function test() {
         headers: { "Content-Type": "application/json", ...headers },
         body: JSON.stringify(body),
       });
-    const submit = (b) => post("/webhook/formspree", b);
+    const submit = (b) => post("/webhook/formspree", {...b, turnstile_token:"mock-verified"});
     const auth = {
       Authorization:
         "Basic " +

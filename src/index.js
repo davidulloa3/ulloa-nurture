@@ -6,7 +6,7 @@ const { randomUUID } = require("node:crypto");
 const { staff } = require("./security");
 const { startScheduler, wake } = require("./scheduler");
 
-function createApp(db, notify = wake) {
+function createApp(db, notify = wake, verify) {
   const app = express();
   app.disable("x-powered-by");
   // Set only after verifying the ingress proxy replaces forwarded headers.
@@ -40,9 +40,9 @@ function createApp(db, notify = wake) {
     express.json({ limit: "16kb" }),
     express.urlencoded({ extended: false, limit: "16kb", parameterLimit: 100 }),
   );
-  app.use("/webhook", require("./routes/webhook")(db, notify));
+  app.use("/webhook", require("./routes/webhook")(db, notify, verify));
   app.use(staff);
-  app.use("/api/leads", require("./routes/leads")(db));
+  app.use("/api/leads", require("./routes/leads")(db, notify));
   app.use(express.static(path.join(__dirname, "dashboard")));
   app.use((err, req, res, next) => {
     if (res.headersSent) return next(err);
