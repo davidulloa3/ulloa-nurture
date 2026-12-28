@@ -11,11 +11,17 @@ function limit(max, windowMs = 60000) {
   }, windowMs).unref();
   return (req, res, next) => {
     const now = Date.now();
-    let hit = hits.get(req.ip);
+    const forwarded = process.env.TRUST_PROXY_HOPS === "1"
+      ? req.get("x-real-ip")
+      : undefined;
+    const key = forwarded && require("node:net").isIP(forwarded)
+      ? forwarded
+      : req.socket.remoteAddress || "unknown";
+    let hit = hits.get(key);
     if (!hit || hit.until <= now) {
       if (hits.size >= 10000) return res.sendStatus(429);
       hit = { count: 0, until: now + windowMs };
-      hits.set(req.ip, hit);
+      hits.set(key, hit);
     }
     if (++hit.count > max)
       return res
