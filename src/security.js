@@ -4,7 +4,7 @@ const same = (a, b) =>
     ...[a, b].map((v) => createHash("sha256").update(v).digest()),
   );
 
-function limit(max, windowMs = 60000) {
+function limit(max, windowMs = 60000, shared = false) {
   const hits = new Map();
   setInterval(() => {
     for (const [key, v] of hits) if (v.until <= Date.now()) hits.delete(key);
@@ -14,7 +14,7 @@ function limit(max, windowMs = 60000) {
     const forwarded = process.env.TRUST_PROXY_HOPS === "1"
       ? req.get("x-real-ip")
       : undefined;
-    const key = forwarded && require("node:net").isIP(forwarded)
+    const key = shared ? "global" : forwarded && require("node:net").isIP(forwarded)
       ? forwarded
       : req.socket.remoteAddress || "unknown";
     let hit = hits.get(key);
@@ -30,7 +30,7 @@ function limit(max, windowMs = 60000) {
     next();
   };
 }
-const failures = limit(10);
+const failures = limit(10, 60000, true);
 function staff(req, res, next) {
   const { CRM_USER, CRM_PASSWORD, PUBLIC_BASE_URL } = process.env;
   res.set({
